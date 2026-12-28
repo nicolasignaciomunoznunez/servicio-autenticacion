@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { createAttempts } from './attempts.js';
 import { unauthorized } from './errors.js';
 import { recordEvent } from './events.js';
@@ -8,6 +9,10 @@ import { base32, matchStep } from './totp.js';
 const RECOVERY_CODES = 10;
 
 export const totpContext = (userId) => `totp_credentials:${userId}`;
+
+export const secondFactorSchema = z
+  .string()
+  .regex(/^(\d{6}|[A-Za-z2-7]{5}-?[A-Za-z2-7]{5})$/, 'Escribe los 6 dígitos o un código de recuperación');
 
 const USER = `
   SELECT u.id, u.email, u.password_hash AS "passwordHash",

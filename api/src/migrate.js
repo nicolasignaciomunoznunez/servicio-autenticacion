@@ -15,6 +15,7 @@ const GRANTS = {
   sessions: 'SELECT, INSERT, UPDATE, DELETE',
   refresh_tokens: 'SELECT, INSERT, UPDATE',
   totp_credentials: 'SELECT, INSERT, UPDATE, DELETE',
+  passkeys: 'SELECT, INSERT, UPDATE, DELETE',
   recovery_codes: 'SELECT, INSERT, UPDATE, DELETE',
   one_time_tokens: 'SELECT, INSERT, UPDATE, DELETE',
   security_events: 'SELECT, INSERT',

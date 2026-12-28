@@ -8,15 +8,12 @@ import { totpContext } from '../lib/credentials.js';
 import { hashPassword, newPasswordSchema } from '../lib/passwords.js';
 import { replaceSessions, revokeSessions } from '../lib/sessions.js';
 import { base32, matchStep, otpauthUri } from '../lib/totp.js';
-import { limiter } from '../middleware/security.js';
+import { reauthBody } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { changePassword } from './account.js';
-import { MFA_METHODS, secondFactorSchema } from './login.js';
+import { MFA_METHODS } from './login.js';
 
-const password = z.string().min(1).max(128);
-const code = secondFactorSchema.optional();
-const reauthBody = z.strictObject({ password, code });
-const passwordBody = z.strictObject({ password, code, newPassword: newPasswordSchema });
+const passwordBody = reauthBody.extend({ newPassword: newPasswordSchema });
 const confirmBody = z.strictObject({ code: z.string().regex(/^\d{6}$/, 'Escribe los 6 dígitos') });
 const sessionParams = z.object({ id: z.uuid() });
 const eventsQuery = z.strictObject({
@@ -25,30 +22,10 @@ const eventsQuery = z.strictObject({
 });
 
 /** Todo lo que una persona puede ver y cambiar de su propia cuenta. Requiere sesión. */
-export function meRouter({ db, vault, config, credentials, sessionCookie, mail, checkBreached }) {
+export function meRouter({
+  db, vault, config, credentials, sessionCookie, mail, checkBreached, reauthenticate, throttleReauth,
+}) {
   const router = Router();
-  const throttle = limiter({
-    db, name: 'reauth', limit: config.loginRateLimit, minutes: 15, key: (req) => req.auth.user.id,
-  });
-
-  /**
-   * Los cambios delicados piden de nuevo las credenciales: un token de acceso robado no basta para
-   * quitar el segundo factor ni para apropiarse de la cuenta.
-   */
-  async function reauthenticate(req) {
-    const { password: given, code: secondFactor } = req.valid.body;
-    const client = clientOf(req);
-    const user = await credentials.checkPassword(req.auth.user.email, given, client);
-    if (!user) throw badRequest('La contraseña no es correcta');
-    if (user.mfaEnabled) {
-      if (!secondFactor) throw badRequest('Falta el código de verificación', [{ field: 'code', message: 'Obligatorio' }]);
-      if (!(await credentials.checkSecondFactor(user, secondFactor, client))) {
-        throw badRequest('El código no es correcto o venció');
-      }
-    }
-    await db.transaction((tx) => credentials.clearFailures(tx, user.email, client));
-    return { user, client };
-  }
 
   router.get('/', async (req, res) => {
     const { user, sessionId, amr } = req.auth;
@@ -104,7 +81,7 @@ export function meRouter({ db, vault, config, credentials, sessionCookie, mail, 
     res.json({ closed });
   });
 
-  router.post('/password', throttle, validate({ body: passwordBody }), async (req, res) => {
+  router.post('/password', throttleReauth, validate({ body: passwordBody }), async (req, res) => {
     const { password: current, newPassword } = req.valid.body;
     if (current === newPassword) throw badRequest('La contraseña nueva debe ser distinta');
     // Antes de pedir el segundo factor, para no gastar un código si la contraseña nueva no sirve.
@@ -122,7 +99,7 @@ export function meRouter({ db, vault, config, credentials, sessionCookie, mail, 
   });
 
   // Primer paso: entrega el secreto. No protege la cuenta hasta confirmar un código.
-  router.post('/mfa/totp', throttle, validate({ body: reauthBody }), async (req, res) => {
+  router.post('/mfa/totp', throttleReauth, validate({ body: reauthBody }), async (req, res) => {
     const { user } = await reauthenticate(req);
     const secret = randomBytes(20);
     const stored = await db.transaction(async (tx) => {
@@ -141,7 +118,7 @@ export function meRouter({ db, vault, config, credentials, sessionCookie, mail, 
     });
   });
 
-  router.post('/mfa/totp/confirm', throttle, validate({ body: confirmBody }), async (req, res) => {
+  router.post('/mfa/totp/confirm', throttleReauth, validate({ body: confirmBody }), async (req, res) => {
     const { user, sessionId } = req.auth;
     const client = clientOf(req);
     const { session, recoveryCodes } = await db.transaction(async (tx) => {
@@ -169,7 +146,7 @@ export function meRouter({ db, vault, config, credentials, sessionCookie, mail, 
     await sessionCookie.respond(res, session, { recoveryCodes });
   });
 
-  router.post('/mfa/disable', throttle, validate({ body: reauthBody }), async (req, res) => {
+  router.post('/mfa/disable', throttleReauth, validate({ body: reauthBody }), async (req, res) => {
     const { user, client } = await reauthenticate(req);
     if (!user.mfaEnabled) throw conflict('La verificación en dos pasos no está activa', 'mfa_not_enabled');
     await db.transaction(async (tx) => {
@@ -182,7 +159,7 @@ export function meRouter({ db, vault, config, credentials, sessionCookie, mail, 
     res.status(204).end();
   });
 
-  router.post('/mfa/recovery-codes', throttle, validate({ body: reauthBody }), async (req, res) => {
+  router.post('/mfa/recovery-codes', throttleReauth, validate({ body: reauthBody }), async (req, res) => {
     const { user, client } = await reauthenticate(req);
     if (!user.mfaEnabled) throw conflict('La verificación en dos pasos no está activa', 'mfa_not_enabled');
     const recoveryCodes = await db.transaction(async (tx) => {

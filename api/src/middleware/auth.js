@@ -1,4 +1,7 @@
-import { unauthorized } from '../lib/errors.js';
+import { z } from 'zod';
+import { secondFactorSchema } from '../lib/credentials.js';
+import { clientOf } from '../lib/device.js';
+import { badRequest, unauthorized } from '../lib/errors.js';
 
 /**
  * Exige un token de acceso válido y que su sesión siga abierta. Otros servicios verifican solo la
@@ -18,4 +21,28 @@ export const requireAuth = ({ db, accessTokens }) => async (req, _res, next) => 
   const { sessionId, amr, ...user } = session;
   req.auth = { sessionId, amr, user };
   next();
+};
+
+export const reauthBody = z.strictObject({
+  password: z.string().min(1).max(128),
+  code: secondFactorSchema.optional(),
+});
+
+/**
+ * Los cambios delicados piden de nuevo las credenciales: un token de acceso robado no basta para
+ * quitar el segundo factor ni para apropiarse de la cuenta.
+ */
+export const createReauthenticate = ({ db, credentials }) => async (req) => {
+  const { password, code } = req.valid.body;
+  const client = clientOf(req);
+  const user = await credentials.checkPassword(req.auth.user.email, password, client);
+  if (!user) throw badRequest('La contraseña no es correcta');
+  if (user.mfaEnabled) {
+    if (!code) throw badRequest('Falta el código de verificación', [{ field: 'code', message: 'Obligatorio' }]);
+    if (!(await credentials.checkSecondFactor(user, code, client))) {
+      throw badRequest('El código no es correcto o venció');
+    }
+  }
+  await db.transaction((tx) => credentials.clearFailures(tx, user.email, client));
+  return { user, client };
 };

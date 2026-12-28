@@ -25,8 +25,10 @@ export const Notice = ({ tone = 'info', children }) => (
   <p className={`notice ${tone}`} role={tone === 'error' ? 'alert' : 'status'}>{children}</p>
 );
 
+const TONES = { primary: 'primary', danger: 'danger', plain: undefined };
+
 /** Formulario que envía sus campos por nombre y muestra el error de cada uno. */
-export function Form({ onSubmit, submit, children, secondary, tone }) {
+export function Form({ onSubmit, submit, children, secondary, tone = 'primary' }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -43,13 +45,13 @@ export function Form({ onSubmit, submit, children, secondary, tone }) {
       setBusy(false);
     }
   }
-  const detail = error?.details.map((d) => d.message).join('. ');
+  const detail = error?.details?.map((d) => d.message).join('. ');
   return (
     <form onSubmit={handle}>
       {error && <Notice tone="error">{detail || error.message}</Notice>}
       {children}
       <div className="actions">
-        <button className={tone === 'danger' ? 'danger' : 'primary'} disabled={busy}>{submit}</button>
+        <button className={TONES[tone]} disabled={busy}>{submit}</button>
         {secondary}
       </div>
     </form>

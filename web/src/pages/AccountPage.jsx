@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { CodeField, Dialog, Field, Form, NewPassword, Notice } from '../components/ui.jsx';
 import { QrCode } from '../components/QrCode.jsx';
 import { api, setAccessToken } from '../lib/api.js';
-import { ALERTS, EVENTS, formatDate, timeAgo } from '../lib/labels.js';
+import { ALERTS, describeMethods, EVENTS, formatDate, timeAgo } from '../lib/labels.js';
+import { addPasskey, passkeysSupported } from '../lib/passkeys.js';
 import { useSession } from '../lib/session.jsx';
 
 const post = (path, body) => api(path, { method: 'POST', body });
@@ -54,6 +55,7 @@ export function AccountPage() {
       <main className="account">
         {notice && <Notice tone="success">{notice}</Notice>}
         <Sessions key={`s${version}`} done={done} />
+        <Passkeys key={`p${version}`} open={setDialog} />
         <section>
           <div className="heading">
             <h2>Contraseña</h2>
@@ -66,6 +68,8 @@ export function AccountPage() {
       {dialog === 'enable' && <EnableMfa {...shared} />}
       {dialog === 'codes' && <NewCodes {...shared} />}
       {dialog === 'disable' && <DisableMfa {...shared} />}
+      {dialog === 'passkey' && <AddPasskey {...shared} />}
+      {dialog?.remove && <RemovePasskey passkey={dialog.remove} {...shared} />}
       {dialog === 'password' && <ChangePassword {...shared} />}
     </>
   );
@@ -96,7 +100,7 @@ function Sessions({ done }) {
             <div>
               <strong>{s.device}</strong>
               <small>
-                {s.ip} · {s.amr.includes('mfa') ? 'con dos pasos' : 'solo contraseña'} · usada {timeAgo(s.lastUsedAt)}
+                {s.ip} · {describeMethods(s.amr)} · usada {timeAgo(s.lastUsedAt)}
               </small>
             </div>
             {s.current ? (
@@ -110,6 +114,43 @@ function Sessions({ done }) {
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+function Passkeys({ open }) {
+  const [passkeys, setPasskeys] = useState([]);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    api('/me/passkeys').then((data) => setPasskeys(data.passkeys), setError);
+  }, []);
+
+  return (
+    <section>
+      <div className="heading">
+        <h2>Passkeys</h2>
+        {passkeysSupported && <button onClick={() => open('passkey')}>Agregar passkey</button>}
+      </div>
+      <p>Entra con tu huella, tu rostro o el PIN del dispositivo. No se pueden adivinar ni entregar por error a un sitio falso.</p>
+      {error && <Notice tone="error">{error.message}</Notice>}
+      {passkeys.length > 0 && (
+        <ul className="rows">
+          {passkeys.map((p) => (
+            <li key={p.id}>
+              <div>
+                <strong>{p.name}</strong>
+                <small>
+                  {p.synced ? 'Sincronizada entre tus dispositivos' : 'Solo en ese dispositivo'} ·{' '}
+                  {p.lastUsedAt ? `usada ${timeAgo(p.lastUsedAt)}` : 'sin usar todavía'}
+                </small>
+              </div>
+              <button className="quiet" aria-label={`Eliminar la passkey ${p.name}`} onClick={() => open({ remove: p })}>
+                Eliminar
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -243,6 +284,34 @@ function DisableMfa({ mfaEnabled, done, close }) {
         await done('Verificación en dos pasos desactivada.');
       }}>
         <p>Tu cuenta quedará protegida solo por la contraseña.</p>
+        <Credentials mfaEnabled={mfaEnabled} />
+      </Form>
+    </Dialog>
+  );
+}
+
+function AddPasskey({ mfaEnabled, done, close }) {
+  return (
+    <Dialog title="Agrega una passkey" onClose={close}>
+      <Form submit="Continuar" secondary={<Cancel close={close} />} onSubmit={async (body) => {
+        await addPasskey(body);
+        await done('Passkey agregada. Ya puedes entrar con ella.');
+      }}>
+        <Credentials mfaEnabled={mfaEnabled} />
+        <Field label="Nombre" name="name" maxLength={60} required placeholder="Mi teléfono" hint="Para reconocerla después en tu lista." />
+      </Form>
+    </Dialog>
+  );
+}
+
+function RemovePasskey({ passkey, mfaEnabled, done, close }) {
+  return (
+    <Dialog title={`Elimina la passkey ${passkey.name}`} onClose={close}>
+      <Form submit="Eliminar" tone="danger" secondary={<Cancel close={close} />} onSubmit={async (body) => {
+        await post(`/me/passkeys/${passkey.id}/remove`, body);
+        await done('Passkey eliminada. Ya no permite entrar a tu cuenta.');
+      }}>
+        <p>Dejará de servir para entrar. Después puedes borrarla también de tu dispositivo.</p>
         <Credentials mfaEnabled={mfaEnabled} />
       </Form>
     </Dialog>

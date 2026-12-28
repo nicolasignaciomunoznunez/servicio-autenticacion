@@ -1,6 +1,6 @@
 import { hashToken, newToken } from './vault.js';
 
-const MINUTES = { registration: 60, password_reset: 20, mfa: 5 };
+const MINUTES = { registration: 60, password_reset: 20, mfa: 5, passkey_registration: 5, passkey_login: 5 };
 const MAX_ATTEMPTS = 5;
 
 export const oneTimeTokenPattern = /^[\w-]{43}$/;

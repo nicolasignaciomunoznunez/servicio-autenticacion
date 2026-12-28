@@ -1,19 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { secondFactorSchema } from '../lib/credentials.js';
 import { clientOf } from '../lib/device.js';
 import { conflict, unauthorized } from '../lib/errors.js';
 import { recordEvent } from '../lib/events.js';
 import { attemptChallenge, consumeOneTimeToken, issueOneTimeToken, oneTimeTokenPattern } from '../lib/one-time-tokens.js';
+import { authenticationResponseSchema } from '../lib/passkeys.js';
 import { createSession, revokeByRefreshToken, rotateRefreshToken } from '../lib/sessions.js';
 import { limiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 
 /** Métodos con que se autenticó la persona (RFC 8176). */
 export const MFA_METHODS = ['pwd', 'otp', 'mfa'];
-
-export const secondFactorSchema = z
-  .string()
-  .regex(/^(\d{6}|[A-Za-z2-7]{5}-?[A-Za-z2-7]{5})$/, 'Escribe los 6 dígitos o un código de recuperación');
+const PASSKEY_METHODS = ['pop', 'mfa'];
 
 const loginBody = z.strictObject({
   email: z.email().max(254).toLowerCase(),
@@ -24,10 +23,12 @@ const mfaBody = z.strictObject({
   code: secondFactorSchema,
 });
 
+const passkeyBody = z.strictObject({ response: authenticationResponseSchema });
+
 const WRONG_CREDENTIALS = 'Correo o contraseña incorrectos';
 const WRONG_CODE = 'El código no es correcto o venció';
 
-export function loginRouter({ db, config, credentials, sessionCookie, mail }) {
+export function loginRouter({ db, config, credentials, sessionCookie, mail, passkeys }) {
   const router = Router();
   const throttle = (name) => limiter({ db, name, limit: config.loginRateLimit, minutes: 15 });
 
@@ -77,6 +78,20 @@ export function loginRouter({ db, config, credentials, sessionCookie, mail }) {
       if (method === 'recovery_code') await recordEvent(tx, user.id, 'mfa.recovery_code_used', client);
       return openSession(tx, user, MFA_METHODS, client);
     });
+    await sessionCookie.respond(res, session);
+  });
+
+  router.post('/login/passkey/options', throttle('passkey-options'), async (_req, res) => {
+    res.json(await passkeys.authenticationOptions());
+  });
+
+  // No considera el bloqueo por contraseñas fallidas: una firma no se adivina, y así quien bloquee
+  // una cuenta a propósito no deja fuera a su dueño.
+  router.post('/login/passkey', throttle('passkey'), validate({ body: passkeyBody }), async (req, res) => {
+    const verified = await passkeys.verifyAuthentication(req.valid.body.response);
+    if (!verified) throw unauthorized('No se pudo comprobar la passkey. Vuelve a intentarlo.');
+    const user = await credentials.byId(verified.userId);
+    const session = await db.transaction((tx) => openSession(tx, user, PASSKEY_METHODS, clientOf(req)));
     await sessionCookie.respond(res, session);
   });
 

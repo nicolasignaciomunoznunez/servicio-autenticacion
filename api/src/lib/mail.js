@@ -37,6 +37,14 @@ const TEMPLATES = {
     subject: 'Activaste la verificación en dos pasos',
     text: 'Desde ahora, para entrar se pedirá un código de tu aplicación. Guarda los códigos de recuperación en un lugar seguro.',
   }),
+  passkeyAdded: ({ origin, name }) => ({
+    subject: 'Agregaste una passkey',
+    text: `Ahora puedes entrar a tu cuenta con la passkey "${name}".\n\nSi no fuiste tú, elimínala y cambia tu contraseña: ${origin}`,
+  }),
+  passkeyRemoved: ({ origin, name }) => ({
+    subject: 'Eliminaste una passkey',
+    text: `La passkey "${name}" ya no permite entrar a tu cuenta.\n\nSi no fuiste tú, cambia tu contraseña: ${origin}`,
+  }),
   mfaDisabled: ({ origin }) => ({
     subject: 'Se desactivó la verificación en dos pasos',
     text: `Tu cuenta ahora solo está protegida por la contraseña.\n\nSi no fuiste tú, recupera el acceso ahora: ${origin}/entrar`,

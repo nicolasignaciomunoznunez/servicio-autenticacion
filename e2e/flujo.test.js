@@ -140,3 +140,50 @@ it('varias pestañas que vuelven a la vez conservan la sesión', async () => {
   await Promise.all(tabs.map(inAccount));
   expect(await t.events(user.id)).not.toContain('session.token_reused');
 });
+
+it('agrega una passkey, entra con ella y la elimina', async () => {
+  const user = await t.addUser();
+  const page = await openBrowser();
+  // Dispositivo virtual de Chrome, con lector de huella y passkeys guardadas.
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send('WebAuthn.enable');
+  const { authenticatorId } = await devtools.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+      isUserVerified: true, automaticPresenceSimulation: true,
+    },
+  });
+  const passkeyButton = () => button(page, 'Entrar con passkey');
+
+  await signIn(page, user.email);
+  await inAccount(page);
+  await button(page, 'Agregar passkey').click();
+  await page.getByLabel('Contraseña actual').fill(PASSWORD);
+  await page.getByLabel('Nombre').fill('Notebook');
+  await button(page, 'Continuar').click();
+  await page.getByText('Passkey agregada').waitFor();
+
+  await button(page, 'Salir').click();
+  await passkeyButton().click();
+  await inAccount(page);
+  await page.getByText('con passkey').waitFor();
+  await page.getByText('usada hace un momento').first().waitFor();
+
+  // Si el lector no reconoce a la persona, no entra y se le explica.
+  await button(page, 'Salir').click();
+  await devtools.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+  await passkeyButton().click();
+  await page.getByRole('alert').waitFor();
+  await devtools.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
+  await passkeyButton().click();
+  await inAccount(page);
+
+  await button(page, 'Eliminar la passkey Notebook').click();
+  await page.getByLabel('Contraseña actual').fill(PASSWORD);
+  await button(page, 'Eliminar').click();
+  await page.getByText('Passkey eliminada').waitFor();
+  await button(page, 'Salir').click();
+  await passkeyButton().click();
+  await page.getByText('No se pudo comprobar la passkey').waitFor();
+  expect(errors).toEqual([]);
+}, 60_000);
