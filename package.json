@@ -1,0 +1,33 @@
+{
+  "name": "servicio-autenticacion",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Servicio de autenticación con MFA, rotación de tokens y detección de sesiones robadas",
+  "workspaces": [
+    "api",
+    "web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run dev -w api",
+    "dev:web": "npm run dev -w web",
+    "db:migrate": "npm run db:migrate -w api",
+    "keys:rotate": "npm run keys:rotate -w api --",
+    "build": "npm run build -w web",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.1",
+    "playwright-core": "^1.66.1",
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
+  }
+}

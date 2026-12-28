@@ -1,0 +1,59 @@
+# Entorno de demostración local. Para producción: HTTPS delante, COOKIE_SECURE=true y DB_TLS=true.
+name: servicio-autenticacion
+
+x-app: &app
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+x-env: &env
+  NODE_ENV: production
+  APP_ORIGIN: http://localhost:4000
+  # Sin HTTPS el navegador descartaría una cookie Secure.
+  COOKIE_SECURE: 'false'
+  DB_HOST: db
+  DB_PASSWORD: ${DB_PASSWORD:?define DB_PASSWORD en .env}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?define ENCRYPTION_KEY en .env}
+  # La base solo es accesible desde la red interna de Compose.
+  DB_TLS: 'false'
+  SMTP_URL: smtp://mail:1025
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:?define DB_ADMIN_PASSWORD en .env}
+    volumes: ['db:/var/lib/postgresql/data']
+    healthcheck:
+      # Por TCP: durante la inicialización PostgreSQL solo escucha en el socket.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+      interval: 3s
+      retries: 40
+
+  # Recibe los correos sin enviarlos a nadie. Se leen en http://localhost:8025
+  mail:
+    image: axllent/mailpit:v1.35.1
+    ports: ['127.0.0.1:8025:8025']
+
+  # Único servicio con credenciales administradoras; termina al dejar la base al día.
+  migrate:
+    <<: *app
+    command: ['node', 'api/scripts/migrate.js']
+    environment:
+      <<: *env
+      DB_ADMIN_USER: postgres
+      DB_ADMIN_PASSWORD: ${DB_ADMIN_PASSWORD}
+    depends_on:
+      db: { condition: service_healthy }
+
+  app:
+    <<: *app
+    environment: *env
+    ports: ['127.0.0.1:4000:4000']
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+volumes:
+  db:
