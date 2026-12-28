@@ -1,0 +1,67 @@
+import { randomUUID } from 'node:crypto';
+import cookieParser from 'cookie-parser';
+import express from 'express';
+import { pinoHttp } from 'pino-http';
+import { createAccessTokens } from './lib/access-tokens.js';
+import { createCredentials } from './lib/credentials.js';
+import { createKeys } from './lib/keys.js';
+import { requireAuth } from './middleware/auth.js';
+import { errorHandler, notFoundHandler } from './middleware/errors.js';
+import { cors, csrfGuard, limiter, securityHeaders } from './middleware/security.js';
+import { accountRouter } from './modules/account.js';
+import { loginRouter } from './modules/login.js';
+import { meRouter } from './modules/me.js';
+
+export function createApp({ db, vault, mail, checkBreached, config, logger }) {
+  const keys = createKeys({ db, vault });
+  const accessTokens = createAccessTokens({ keys, issuer: config.issuer, audience: config.audience });
+  const credentials = createCredentials({ db, vault });
+  const context = { db, vault, mail, checkBreached, config, accessTokens, credentials };
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
+
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId: () => randomUUID(),
+      // Lista cerrada de campos: así un token o contraseña no puede llegar al registro.
+      serializers: {
+        req: ({ id, method, url }) => ({ id, method, url: url.split('?')[0] }),
+        res: ({ statusCode }) => ({ statusCode }),
+      },
+    }),
+  );
+  app.use(securityHeaders(config));
+
+  app.get('/health', async (_req, res) => {
+    await db.one('SELECT 1');
+    res.json({ status: 'ok' });
+  });
+
+  // Claves públicas con las que cualquier servicio verifica los tokens de acceso.
+  app.get('/.well-known/jwks.json', async (_req, res) => {
+    res.set({ 'Cache-Control': 'public, max-age=300', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.json(await keys.jwks());
+  });
+
+  const v1 = express.Router();
+  v1.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  v1.use(cors(config.appOrigin));
+  v1.use(limiter({ limit: config.apiRateLimit, minutes: 1 }));
+  v1.use(csrfGuard(config.appOrigin));
+  v1.use(cookieParser());
+  v1.use(express.json({ limit: '10kb' }));
+  v1.use(loginRouter(context));
+  v1.use(accountRouter(context));
+  v1.use('/me', requireAuth(context), meRouter(context));
+  app.use('/v1', v1);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}
