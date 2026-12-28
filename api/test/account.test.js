@@ -73,23 +73,68 @@ describe('inicio de sesión', () => {
     expect(wrong.body).toEqual(missing.body);
   });
 
-  it('bloquea tras cinco fallos sin decirlo, y se libera al vencer el plazo', async () => {
-    const user = await t.addUser();
-    for (let i = 0; i < 5; i++) await post('/login', { email: user.email, password: 'incorrecta' }).expect(401);
-    expect(await canLogin(user.email, PASSWORD)).toBe(false);
-    await t.root.run("UPDATE users SET locked_until = now() - interval '1 second' WHERE id = $1", [user.id]);
-    expect(await canLogin(user.email, PASSWORD)).toBe(true);
+  const attempt = (email, password, ip = '203.0.113.1') =>
+    post('/login', { email, password }).set('X-Forwarded-For', ip);
+  const fail = async (email, times, ip) => {
+    for (let i = 0; i < times; i++) await attempt(email, 'incorrecta', ip).expect(401);
+  };
+  const row = (email, ip) =>
+    t.root.one(
+      `SELECT failures, blocked_until AS "blockedUntil", extract(epoch FROM blocked_until - updated_at) / 60 AS minutes
+         FROM auth_attempts WHERE account = sha256($1::bytea) AND ip = $2`,
+      [Buffer.from(email), ip],
+    );
+  const expireBlocks = () => t.root.run("UPDATE auth_attempts SET blocked_until = now() - interval '1 second'");
+
+  it('bloquea la dirección tras cinco fallos sin decirlo, y se libera al vencer el plazo', async () => {
+    const { email } = await t.addUser();
+    await fail(email, 5);
+    await attempt(email, PASSWORD).expect(401);
+    await expireBlocks();
+    await attempt(email, PASSWORD).expect(200);
   });
 
-  it('insistir durante el bloqueo no lo extiende', async () => {
-    const user = await t.addUser();
-    const lockedUntil = async () =>
-      (await t.root.one('SELECT locked_until AS until FROM users WHERE id = $1', [user.id])).until?.getTime();
-    for (let i = 0; i < 5; i++) await post('/login', { email: user.email, password: 'incorrecta' });
-    const before = await lockedUntil();
-    expect(before).toBeGreaterThan(Date.now());
-    for (let i = 0; i < 6; i++) await post('/login', { email: user.email, password: 'incorrecta' });
-    expect(await lockedUntil()).toBe(before);
+  it('un tercero no deja fuera al dueño, que entra desde otra dirección', async () => {
+    const { email } = await t.addUser();
+    await fail(email, 8, '198.51.100.7');
+    await attempt(email, PASSWORD, '203.0.113.1').expect(200);
+    // Que el dueño entre no le regala más intentos al otro.
+    await attempt(email, PASSWORD, '198.51.100.7').expect(401);
+  });
+
+  it('insistir durante el bloqueo no lo extiende, y fallar después lo duplica', async () => {
+    const { email } = await t.addUser();
+    await fail(email, 5);
+    const before = await row(email, '203.0.113.1');
+    expect(Number(before.minutes)).toBe(15);
+    await fail(email, 3);
+    expect(await row(email, '203.0.113.1')).toEqual(before);
+    await expireBlocks();
+    await fail(email, 1);
+    expect(Number((await row(email, '203.0.113.1')).minutes)).toBe(30);
+  });
+
+  it('muchas direcciones a la vez también se detienen', async () => {
+    const { email } = await t.addUser();
+    for (let i = 1; i <= 5; i++) await fail(email, 4, `198.51.100.${i}`);
+    await attempt(email, PASSWORD, '203.0.113.99').expect(401);
+    expect(await row(email, '')).toMatchObject({ failures: 20 });
+    await expireBlocks();
+    await attempt(email, PASSWORD, '203.0.113.99').expect(200);
+  });
+
+  it('enviar los intentos juntos no permite más de cinco', async () => {
+    const { email } = await t.addUser();
+    const passwords = Array.from({ length: 40 }, () => 'incorrecta');
+    await Promise.all(passwords.map((password) => attempt(email, password)));
+    expect(await row(email, '203.0.113.1')).toMatchObject({ failures: 5 });
+    expect(await row(email, '')).toMatchObject({ failures: 5 });
+  });
+
+  it('cuenta los intentos igual cuando la cuenta no existe', async () => {
+    const email = 'inexistente@ejemplo.cl';
+    await fail(email, 6);
+    expect(await row(email, '203.0.113.1')).toMatchObject({ failures: 5 });
   });
 });
 
@@ -105,6 +150,27 @@ describe('contraseña', () => {
     expect(await canLogin(user.email, NEW_PASSWORD)).toBe(true);
     await post('/password/reset', { token, password: PASSWORD }).expect(400);
     expect((await t.emailsTo(user.email)).at(-1).subject).toBe('Tu contraseña cambió');
+  });
+
+  it('ningún ingreso con la contraseña antigua sobrevive a un cambio simultáneo', async () => {
+    for (let round = 0; round < 4; round++) {
+      const user = await t.addUser();
+      await post('/password/forgot', { email: user.email });
+      const token = await t.linkToken(user.email);
+      const reset = post('/password/reset', { token, password: NEW_PASSWORD }).then((r) => r.status);
+      const logins = Array.from({ length: 25 }, async (_, i) => {
+        await new Promise((resolve) => setTimeout(resolve, i * 4));
+        // Cada uno desde su dirección, para que el límite de intentos no oculte la carrera.
+        await post('/login', { email: user.email, password: PASSWORD }).set('X-Forwarded-For', `198.51.100.${i}`);
+      });
+      expect(await reset).toBe(204);
+      await Promise.all(logins);
+      const { alive } = await t.root.one(
+        'SELECT count(*)::int AS alive FROM sessions WHERE user_id = $1 AND revoked_at IS NULL',
+        [user.id],
+      );
+      expect(alive).toBe(0);
+    }
   });
 
   it('pedir la recuperación no revela si la cuenta existe', async () => {
@@ -123,15 +189,21 @@ describe('contraseña', () => {
     await post('/password/reset', { token, password: NEW_PASSWORD }).expect(400);
   });
 
-  it('se cambia con la actual, conserva esta sesión y cierra las demás', async () => {
+  it('se cambia con la actual, renueva esta sesión y cierra las demás', async () => {
     const user = await t.addUser();
     const other = await t.login(user);
     const agent = await t.login(user);
     const change = (body) => agent.post('/v1/me/password').send(body);
     await change({ password: 'incorrecta', newPassword: NEW_PASSWORD }).expect(400);
     await change({ password: PASSWORD, newPassword: PASSWORD }).expect(400);
-    await change({ password: PASSWORD, newPassword: NEW_PASSWORD }).expect(204);
-    await agent.get('/v1/me').expect(200);
+    const res = await change({ password: PASSWORD, newPassword: NEW_PASSWORD }).expect(200);
+    const renewed = () => t.client().get('/v1/me').set('Authorization', `Bearer ${res.body.accessToken}`);
+    await renewed().expect(200);
+    // Una copia de los tokens anteriores de esta misma sesión tampoco sirve, y no afecta a la nueva.
+    await agent.get('/v1/me').expect(401);
+    await t.client().post('/v1/token/refresh').set('Cookie', agent.cookie).expect(401);
+    await renewed().expect(200);
+    await agent.post('/v1/token/refresh').expect(200);
     await other.get('/v1/me').expect(401);
   });
 });

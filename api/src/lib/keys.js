@@ -9,7 +9,7 @@ const PUBLISH_AHEAD = '10 minutes';
 
 const context = (kid) => `signing_keys:${kid}`;
 
-/** Crea la primera clave o la siguiente. Con `revoke` descarta las anteriores de inmediato. */
+/** Crea la primera clave o la siguiente. Con `revoke` elimina las anteriores. */
 export async function rotateKeys(tx, vault, { revoke = false } = {}) {
   const { publicKey, privateKey } = await generateKeyPair(ALGORITHM, { extractable: true });
   const publicJwk = await exportJWK(publicKey);

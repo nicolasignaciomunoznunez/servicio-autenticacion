@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CodeField, Dialog, Field, Form, NewPassword, Notice } from '../components/ui.jsx';
 import { QrCode } from '../components/QrCode.jsx';
-import { api } from '../lib/api.js';
+import { api, setAccessToken } from '../lib/api.js';
 import { ALERTS, EVENTS, formatDate, timeAgo } from '../lib/labels.js';
 import { useSession } from '../lib/session.jsx';
 
@@ -193,7 +193,9 @@ function EnableMfa({ done, close }) {
     return (
       <Dialog title="Escanea el código" onClose={close}>
         <Form key="confirm" submit="Activar" secondary={<Cancel close={close} />} onSubmit={async ({ code }) => {
-          setCodes((await post('/me/mfa/totp/confirm', { code: code.trim() })).recoveryCodes);
+          const { accessToken, recoveryCodes } = await post('/me/mfa/totp/confirm', { code: code.trim() });
+          setAccessToken(accessToken);
+          setCodes(recoveryCodes);
         }}>
           <p>Ábrelo con tu aplicación de autenticación y escribe el código que muestra.</p>
           <QrCode value={enrollment.uri} />
@@ -251,7 +253,7 @@ function ChangePassword({ mfaEnabled, done, close }) {
   return (
     <Dialog title="Cambia tu contraseña" onClose={close}>
       <Form submit="Cambiar contraseña" secondary={<Cancel close={close} />} onSubmit={async (body) => {
-        await post('/me/password', body);
+        setAccessToken((await post('/me/password', body)).accessToken);
         await done('Contraseña cambiada. Las demás sesiones se cerraron.');
       }}>
         <Credentials mfaEnabled={mfaEnabled} />

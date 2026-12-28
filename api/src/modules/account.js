@@ -6,7 +6,7 @@ import { recordEvent } from '../lib/events.js';
 import { consumeOneTimeToken, issueOneTimeToken, oneTimeTokenPattern } from '../lib/one-time-tokens.js';
 import { hashPassword, newPasswordSchema } from '../lib/passwords.js';
 import { revokeSessions } from '../lib/sessions.js';
-import { limiter } from '../middleware/security.js';
+import { byIp, limiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 
 const emailBody = z.strictObject({ email: z.email('Escribe un correo válido').max(254).toLowerCase() });
@@ -18,12 +18,19 @@ const tokenBody = z.strictObject({
 const INVALID_LINK = 'El enlace no es válido o venció. Pide uno nuevo.';
 
 /** Rutas públicas de registro y recuperación. Nunca revelan si un correo tiene cuenta. */
-export function accountRouter({ db, config, mail, checkBreached }) {
+export function accountRouter({ db, config, mail, checkBreached, credentials }) {
   const router = Router();
   const perIp = (name) => limiter({ db, name, limit: config.loginRateLimit, minutes: 15 });
-  // Además del límite por IP, para que nadie llene de correos la bandeja de otra persona.
-  const perEmail = (name) =>
-    limiter({ db, name, limit: config.emailRateLimit, minutes: 60, key: (req) => req.valid.body.email });
+  // Para que nadie llene de correos la bandeja de otra persona. El límite bajo es por correo e IP, así
+  // quien lo agota no deja sin recuperación al dueño; el total, más alto, frena a quien use varias.
+  const perEmail = (name) => [
+    limiter({
+      db, name, limit: config.emailRateLimit, minutes: 60, key: (req) => `${req.valid.body.email} ${byIp(req)}`,
+    }),
+    limiter({
+      db, name: `${name}-total`, limit: config.emailRateLimit * 4, minutes: 60, key: (req) => req.valid.body.email,
+    }),
+  ];
   const accepted = (res) =>
     res.status(202).json({ message: 'Si corresponde, te enviamos un correo con los pasos a seguir.' });
 
@@ -97,9 +104,11 @@ export function accountRouter({ db, config, mail, checkBreached }) {
     await db.transaction(async (tx) => {
       const link = await consumeOneTimeToken(tx, 'password_reset', token);
       if (!link) throw badRequest(INVALID_LINK);
-      await changePassword(tx, { userId: link.userId, passwordHash, mail, client: clientOf(req), type: 'password.reset' });
+      const client = clientOf(req);
+      const { email } = await changePassword(tx, { userId: link.userId, passwordHash, mail, client, type: 'password.reset' });
+      await revokeSessions(tx, { userId: link.userId, reason: 'password_changed' });
       // Quien demostró control del correo recupera el acceso aunque la cuenta estuviera bloqueada.
-      await tx.run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [link.userId]);
+      await credentials.clearFailures(tx, email, client);
     });
     res.status(204).end();
   });
@@ -107,14 +116,14 @@ export function accountRouter({ db, config, mail, checkBreached }) {
   return router;
 }
 
-/** Cambia la contraseña y cierra las sesiones, por si el motivo es una cuenta comprometida. */
-export async function changePassword(tx, { userId, passwordHash, keepSession = null, mail, client, type }) {
+/** Cambia la contraseña. Quien llama debe además cerrar las sesiones, por si la cuenta fue comprometida. */
+export async function changePassword(tx, { userId, passwordHash, mail, client, type }) {
   const { email } = await tx.one('UPDATE users SET password_hash = $2 WHERE id = $1 RETURNING email', [
     userId, passwordHash,
   ]);
   // También anula enlaces y desafíos de MFA obtenidos con la contraseña anterior.
   await tx.run('DELETE FROM one_time_tokens WHERE user_id = $1', [userId]);
-  await revokeSessions(tx, { userId, exceptId: keepSession, reason: 'password_changed' });
   await recordEvent(tx, userId, type, client);
   await mail.enqueue(tx, email, 'passwordChanged');
+  return { email };
 }

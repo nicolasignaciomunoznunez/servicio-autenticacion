@@ -35,9 +35,12 @@ describe('activación', () => {
     const other = await t.login(user);
     const agent = await t.login(user);
     await agent.post('/v1/me/mfa/totp').send({ password: 'incorrecta' }).expect(400);
+    const stolen = agent.cookie;
     const { recoveryCodes } = await t.enableMfa(agent);
     expect(new Set(recoveryCodes).size).toBe(10);
     await other.get('/v1/me').expect(401);
+    // La sesión que activó el segundo factor también cambia de tokens: una copia no lo hereda.
+    await t.client().post('/v1/token/refresh').set('Cookie', stolen).expect(401);
     const { body } = await agent.get('/v1/me').expect(200);
     expect(body.user).toMatchObject({ mfaEnabled: true, recoveryCodesLeft: 10 });
     expect(body.session.amr).toContain('mfa');
@@ -108,6 +111,20 @@ describe('fuerza bruta', () => {
       [user.id],
     );
     expect(tried).toBe(5);
+  });
+
+  it('repartir los códigos entre muchos desafíos simultáneos tampoco da más intentos', async () => {
+    const { user, secret } = await setup();
+    const challenges = [];
+    for (let i = 0; i < 12; i++) challenges.push((await t.login(user)).challenge);
+    // El último código es el correcto: con el bloqueo activo se rechaza y no se gasta.
+    await Promise.all(challenges.slice(0, 11).map((c) => answer(c, wrongCode(secret)).expect(401)));
+    await answer(challenges.at(-1), totp(secret, 1)).expect(401);
+    const { failures } = await t.root.one(
+      "SELECT failures FROM auth_attempts WHERE account = sha256($1::bytea) AND ip = ''",
+      [Buffer.from(user.email)],
+    );
+    expect(failures).toBe(5);
   });
 
   it('pedir desafíos nuevos no da más intentos: la cuenta se bloquea', async () => {

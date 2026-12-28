@@ -7,6 +7,7 @@ import { pinoHttp } from 'pino-http';
 import { createAccessTokens } from './lib/access-tokens.js';
 import { createCredentials } from './lib/credentials.js';
 import { createKeys } from './lib/keys.js';
+import { createSessionCookie } from './lib/session-cookie.js';
 import { requireAuth } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
 import { cors, csrfGuard, limiter, pageHeaders, securityHeaders } from './middleware/security.js';
@@ -19,8 +20,9 @@ const WEB_DIST = join(import.meta.dirname, '../../web/dist');
 export function createApp({ db, vault, mail, checkBreached, config, logger }) {
   const keys = createKeys({ db, vault });
   const accessTokens = createAccessTokens({ keys, issuer: config.issuer, audience: config.audience });
-  const credentials = createCredentials({ db, vault });
-  const context = { db, vault, mail, checkBreached, config, accessTokens, credentials };
+  const credentials = createCredentials({ db, vault, logger });
+  const sessionCookie = createSessionCookie({ config, accessTokens });
+  const context = { db, vault, mail, checkBreached, config, accessTokens, credentials, sessionCookie };
 
   const app = express();
   app.disable('x-powered-by');
@@ -46,7 +48,7 @@ export function createApp({ db, vault, mail, checkBreached, config, logger }) {
 
   // Claves públicas con las que cualquier servicio verifica los tokens de acceso.
   app.get('/.well-known/jwks.json', async (_req, res) => {
-    res.set({ 'Cache-Control': 'public, max-age=300', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.set({ 'Cache-Control': 'public, max-age=60', 'Cross-Origin-Resource-Policy': 'cross-origin' });
     res.json(await keys.jwks());
   });
 

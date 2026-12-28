@@ -54,6 +54,8 @@ export async function startApp(env = {}, { checkBreached = async () => {} } = {}
     DB_PASSWORD: randomBytes(16).toString('hex'),
     ENCRYPTION_KEY: randomBytes(32).toString('hex'),
     LOGIN_RATE_LIMIT: '1000',
+    // Las pruebas indican su dirección con X-Forwarded-For.
+    TRUST_PROXY: '1',
     EMAIL_RATE_LIMIT: '1000',
     API_RATE_LIMIT: '100000',
     ...env,
@@ -92,6 +94,8 @@ export async function startApp(env = {}, { checkBreached = async () => {} } = {}
   async function enableMfa(agent) {
     const { body } = await agent.post('/v1/me/mfa/totp').send({ password: PASSWORD }).expect(200);
     const res = await agent.post('/v1/me/mfa/totp/confirm').send({ code: totp(body.secret) }).expect(200);
+    agent.set('Authorization', `Bearer ${res.body.accessToken}`);
+    agent.cookie = refreshCookie(res);
     return { secret: body.secret, recoveryCodes: res.body.recoveryCodes };
   }
 

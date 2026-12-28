@@ -78,7 +78,7 @@ describe('rotación de claves', () => {
     expect(await published()).toEqual([next]);
   });
 
-  it('ante una filtración descarta las anteriores de inmediato', async () => {
+  it('ante una filtración elimina las anteriores', async () => {
     const kid = await t.root.transaction((tx) => rotateKeys(tx, t.vault, { revoke: true }));
     expect(await published()).toEqual([kid]);
     expect((await freshKeys().signer()).kid).toBe(kid);
@@ -98,13 +98,18 @@ describe('defensas HTTP', () => {
     expect(res.get('Access-Control-Allow-Credentials')).toBe('true');
   });
 
-  it('limita los correos por destinatario', async () => {
-    const ask = () => t.client().post('/v1/password/forgot').send({ email: 'victima@ejemplo.cl' });
+  it('limita los correos por destinatario, sin que un tercero deje al dueño sin recuperación', async () => {
+    const ask = (ip = '198.51.100.7') =>
+      t.client().post('/v1/password/forgot').set('X-Forwarded-For', ip).send({ email: 'victima@ejemplo.cl' });
     await ask().expect(202);
     await ask().expect(202);
     const res = await ask().expect(429);
     expect(res.body.error.code).toBe('rate_limited');
-    await t.client().post('/v1/password/forgot').send({ email: 'otra@ejemplo.cl' }).expect(202);
+    await ask('203.0.113.1').expect(202);
+    // El total por correo también tiene tope: cuatro veces el de cada dirección.
+    const results = [];
+    for (let i = 0; i < 8; i++) results.push((await ask(`192.0.2.${i}`)).status);
+    expect(results).toContain(429);
   });
 
   it('rechaza campos no declarados y contenido mal formado', async () => {

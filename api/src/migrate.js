@@ -18,6 +18,7 @@ const GRANTS = {
   recovery_codes: 'SELECT, INSERT, UPDATE, DELETE',
   one_time_tokens: 'SELECT, INSERT, UPDATE, DELETE',
   security_events: 'SELECT, INSERT',
+  auth_attempts: 'SELECT, INSERT, UPDATE, DELETE',
   outbox: 'SELECT, INSERT, UPDATE, DELETE',
   signing_keys: 'SELECT',
   rate_limits: 'SELECT, INSERT, UPDATE, DELETE',

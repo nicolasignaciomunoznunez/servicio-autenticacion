@@ -1,3 +1,4 @@
+import { unauthorized } from './errors.js';
 import { recordEvent } from './events.js';
 import { hashToken, newToken } from './vault.js';
 
@@ -36,6 +37,17 @@ export async function createSession(tx, { userId, amr, client }) {
     newDevice: !known,
     refreshToken: await addToken(tx, session.id),
   };
+}
+
+/**
+ * Cierra todas las sesiones y abre una nueva para quien hizo el cambio. Conservar la actual dejaría
+ * viva una copia robada de sus tokens.
+ */
+export async function replaceSessions(tx, { userId, sessionId, amr, client, reason }) {
+  // Otra solicitud pudo cerrarla después de que se aceptó su token de acceso.
+  if (!(await revokeSessions(tx, { userId, sessionId, reason }))) throw unauthorized('Tu sesión se cerró');
+  await revokeSessions(tx, { userId, reason });
+  return createSession(tx, { userId, amr, client });
 }
 
 /**

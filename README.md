@@ -68,7 +68,10 @@ El otro servicio no necesita secretos ni acceso a la base, solo las claves públ
 ```js
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
-const keys = createRemoteJWKSet(new URL('http://localhost:4000/.well-known/jwks.json'));
+const keys = createRemoteJWKSet(new URL('http://localhost:4000/.well-known/jwks.json'), {
+  // Por defecto son 10 minutos: es lo que una clave revocada seguiría sirviendo aquí.
+  cacheMaxAge: 60_000,
+});
 
 export async function requireUser(req, res, next) {
   try {
@@ -114,11 +117,14 @@ export async function requireUser(req, res, next) {
 | --- | --- | --- |
 | Robo del token de refresco | Rotación con detección de reutilización. Un índice único impide que una sesión tenga dos tokens vigentes. | [`sessions.js`](api/src/lib/sessions.js) |
 | XSS que busca tokens | El de refresco va solo en una cookie `HttpOnly`, `Secure` y `SameSite=Strict`. | [`login.js`](api/src/modules/login.js) |
-| Fuerza bruta del segundo factor | Cinco intentos por desafío, contados antes de comprobar. Los fallos también bloquean la cuenta, así que pedir desafíos nuevos no da más intentos. | [`credentials.js`](api/src/lib/credentials.js) |
+| Fuerza bruta del segundo factor | Cinco intentos por desafío, contados antes de comprobar. Además, cada intento suma en la cuenta antes de comprobarse: ni pedir desafíos nuevos ni enviarlos a la vez da más intentos. | [`credentials.js`](api/src/lib/credentials.js) |
+| Adivinar contraseñas | Cinco fallos bloquean a la dirección que falla, no al dueño. Quien reparte los intentos entre varias direcciones se detiene a los veinte. Las esperas se duplican. | [`attempts.js`](api/src/lib/attempts.js) |
+| Ingreso en curso durante un cambio de contraseña | Al abrir la sesión se bloquea la cuenta y se confirma que la contraseña comprobada sigue vigente. | [`credentials.js`](api/src/lib/credentials.js) |
+| Copia de la sesión actual | Cambiar la contraseña o activar el segundo factor cierra todas las sesiones y entrega tokens nuevos a quien hizo el cambio. | [`sessions.js`](api/src/lib/sessions.js) |
 | Código TOTP interceptado | Se recuerda el último intervalo aceptado y no se repite, ni en solicitudes simultáneas. | [`credentials.js`](api/src/lib/credentials.js) |
 | Token de acceso robado | Cambiar la contraseña o el segundo factor pide de nuevo las credenciales. | [`me.js`](api/src/modules/me.js) |
 | Cuenta creada con un correo ajeno | La contraseña se elige desde el enlace del correo, nunca antes. | [`account.js`](api/src/modules/account.js) |
-| Enumeración de cuentas | Misma respuesta y mismo trabajo exista o no la cuenta, en registro, inicio y recuperación. | [`account.js`](api/src/modules/account.js) |
+| Enumeración de cuentas | Misma respuesta exista o no la cuenta, en registro, inicio y recuperación. Al fallar un ingreso, el historial se escribe sin demorar la respuesta, para que el tiempo no la delate. | [`credentials.js`](api/src/lib/credentials.js) |
 | Falsificación de JWT | El algoritmo lo fija el servidor. Se prueban token sin firma, alterado y confusión HS256. | [`access-tokens.js`](api/src/lib/access-tokens.js) |
 | Contraseñas débiles o filtradas | Argon2id, mínimo 12 caracteres y consulta a Have I Been Pwned enviando solo 5 caracteres del hash. | [`passwords.js`](api/src/lib/passwords.js) |
 | Filtración de la base | Tokens guardados como hash. Secretos TOTP, claves de firma y correos cifrados con AES-256-GCM y atados a su fila. | [`vault.js`](api/src/lib/vault.js) |
@@ -128,15 +134,18 @@ export async function requireUser(req, res, next) {
 
 - Al cerrar una sesión, este servicio la rechaza de inmediato, pero los demás aceptan su token de acceso hasta que vence (5 minutos como máximo).
 - Si se pierde la respuesta de una renovación por un corte de red, el cliente queda con un token usado y habrá que iniciar sesión otra vez.
-- Quien conozca un correo puede bloquear temporalmente esa cuenta fallando a propósito. Su dueño recupera el acceso cambiando la contraseña.
+- Quien conozca un correo y use al menos dos direcciones puede bloquear esa cuenta fallando a propósito, por hasta 15 minutos cada vez. Quien comparta la dirección del dueño, como en una misma oficina, puede bloquearlo con cinco fallos. Con cuatro direcciones o más también puede agotar los correos de recuperación de esa hora.
+- Pedir otro enlace de recuperación anula el anterior, también si lo pide un tercero. Siempre sirve el último que llegó.
 - Cambiar `ENCRYPTION_KEY` deja ilegibles los secretos ya guardados: no hay recifrado automático.
 
 ## Operación
 
 ```bash
 npm run keys:rotate                # publica una clave nueva y empieza a usarla en 10 minutos
-npm run keys:rotate -- --revocar   # si una clave se filtró: descarta las anteriores ahora
+npm run keys:rotate -- --revocar   # si una clave se filtró: elimina las anteriores
 ```
+
+Revocar no es instantáneo. Cada instancia de este servicio recuerda las claves 30 segundos, y los demás servicios, lo que diga su `cacheMaxAge` (un minuto en el ejemplo de arriba). **Si la clave se filtró, después de revocar reinicia este servicio y los que verifican sus tokens.** Hasta entonces aceptarán tokens falsificados con ella.
 
 ## Pruebas
 
