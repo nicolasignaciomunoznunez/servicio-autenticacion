@@ -2,13 +2,14 @@
 
 [![CI](https://github.com/nicolasignaciomunoznunez/servicio-autenticacion/actions/workflows/ci.yml/badge.svg)](https://github.com/nicolasignaciomunoznunez/servicio-autenticacion/actions/workflows/ci.yml)
 
-Servicio que se encarga del registro, el inicio de sesión y las sesiones para que otras aplicaciones no tengan que hacerlo. Verificación en dos pasos, rotación de tokens y detección de sesiones robadas. Node.js con Express y PostgreSQL, y una interfaz de cuenta en React.
+Servicio que se encarga del registro, el inicio de sesión y las sesiones para que otras aplicaciones no tengan que hacerlo. Passkeys, verificación en dos pasos, rotación de tokens y detección de sesiones robadas. Node.js con Express y PostgreSQL, y una interfaz de cuenta en React.
 
 ![Cuenta protegida con dos pasos y sesiones abiertas](docs/cuenta.png)
 
 ## Qué hace
 
 - **Detecta sesiones robadas.** Cada token de refresco sirve una vez. Si aparece uno ya usado, hay dos copias: se cierra la sesión y se avisa por correo.
+- **Ingreso con passkeys.** Huella, rostro o PIN en vez de contraseña, sin escribir el correo. Una página falsa no obtiene nada que sirva.
 - **Verificación en dos pasos.** Códigos TOTP para cualquier aplicación de autenticación y diez códigos de recuperación. Ningún código sirve dos veces.
 - **Tokens que otros servicios verifican solos.** Acceso con JWT ES256 de 5 minutos y claves públicas en `/.well-known/jwks.json`, que se rotan sin cortar el servicio.
 - **Control para la persona.** Ve sus sesiones por dispositivo, las cierra al instante y revisa su historial de seguridad.
@@ -98,6 +99,7 @@ export async function requireUser(req, res, next) {
 | `POST /v1/registration/complete` | Crea la cuenta con el enlace y una contraseña |
 | `POST /v1/login` | Entrega el token de acceso, o un desafío si hay segundo factor |
 | `POST /v1/login/mfa` | Completa el desafío |
+| `POST /v1/login/passkey/options` y `/v1/login/passkey` | Entra con una passkey |
 | `POST /v1/token/refresh` | Renueva el token de acceso con la cookie |
 | `POST /v1/logout` | Cierra la sesión |
 | `POST /v1/password/forgot` y `/reset` | Recupera la contraseña |
@@ -107,6 +109,9 @@ export async function requireUser(req, res, next) {
 | `DELETE /v1/me/sessions/:id` | Cierra una |
 | `POST /v1/me/sessions/close-others` | Cierra las demás |
 | `POST /v1/me/password` | Cambia la contraseña |
+| `GET /v1/me/passkeys` | Passkeys registradas |
+| `POST /v1/me/passkeys/options` y `/v1/me/passkeys` | Agrega una |
+| `POST /v1/me/passkeys/:id/remove` | La elimina |
 | `POST /v1/me/mfa/totp` y `/confirm` | Activa la verificación en dos pasos |
 | `POST /v1/me/mfa/disable` | La desactiva |
 | `POST /v1/me/mfa/recovery-codes` | Genera códigos de recuperación nuevos |
@@ -117,12 +122,13 @@ export async function requireUser(req, res, next) {
 | --- | --- | --- |
 | Robo del token de refresco | Rotación con detección de reutilización. Un índice único impide que una sesión tenga dos tokens vigentes. | [`sessions.js`](api/src/lib/sessions.js) |
 | XSS que busca tokens | El de refresco va solo en una cookie `HttpOnly`, `Secure` y `SameSite=Strict`. | [`session-cookie.js`](api/src/lib/session-cookie.js) |
+| Phishing | Las passkeys firman el sitio donde está la persona, y se comprueban origen, desafío de un solo uso y verificación con huella, rostro o PIN. | [`passkeys.js`](api/src/lib/passkeys.js) |
 | Fuerza bruta del segundo factor | Cinco intentos por desafío, contados antes de comprobar. Además, cada intento suma en la cuenta antes de comprobarse: ni pedir desafíos nuevos ni enviarlos a la vez da más intentos. | [`credentials.js`](api/src/lib/credentials.js) |
 | Adivinar contraseñas | Cinco fallos bloquean a la dirección que falla, no al dueño. Quien reparte los intentos entre varias direcciones se detiene a los veinte. Las esperas se duplican. | [`attempts.js`](api/src/lib/attempts.js) |
 | Ingreso en curso durante un cambio de contraseña | Al abrir la sesión se bloquea la cuenta y se confirma que la contraseña comprobada sigue vigente. | [`credentials.js`](api/src/lib/credentials.js) |
 | Copia de la sesión actual | Cambiar la contraseña o activar el segundo factor cierra todas las sesiones y entrega tokens nuevos a quien hizo el cambio. | [`sessions.js`](api/src/lib/sessions.js) |
 | Código TOTP interceptado | Se recuerda el último intervalo aceptado y no se repite, ni en solicitudes simultáneas. | [`credentials.js`](api/src/lib/credentials.js) |
-| Token de acceso robado | Cambiar la contraseña o el segundo factor pide de nuevo las credenciales. | [`me.js`](api/src/modules/me.js) |
+| Token de acceso robado | Cambiar la contraseña, el segundo factor o las passkeys pide de nuevo las credenciales. | [`me.js`](api/src/modules/me.js) |
 | Cuenta creada con un correo ajeno | La contraseña se elige desde el enlace del correo, nunca antes. | [`account.js`](api/src/modules/account.js) |
 | Enumeración de cuentas | Misma respuesta exista o no la cuenta, en registro, inicio y recuperación. Al fallar un ingreso, el historial se escribe sin demorar la respuesta, para que el tiempo no la delate. | [`credentials.js`](api/src/lib/credentials.js) |
 | Falsificación de JWT | El algoritmo lo fija el servidor. Se prueban token sin firma, alterado y confusión HS256. | [`access-tokens.js`](api/src/lib/access-tokens.js) |
@@ -134,8 +140,11 @@ export async function requireUser(req, res, next) {
 
 - Al cerrar una sesión, este servicio la rechaza de inmediato, pero los demás aceptan su token de acceso hasta que vence (5 minutos como máximo).
 - Si se pierde la respuesta de una renovación por un corte de red, el cliente queda con un token usado y habrá que iniciar sesión otra vez.
-- Quien conozca un correo y use al menos dos direcciones puede bloquear esa cuenta fallando a propósito, por hasta 15 minutos cada vez. Quien comparta la dirección del dueño, como en una misma oficina, puede bloquearlo con cinco fallos. Con cuatro direcciones o más también puede agotar los correos de recuperación de esa hora.
+- Quien conozca un correo y use al menos dos direcciones puede bloquear esa cuenta fallando a propósito, por hasta 15 minutos cada vez. Entrar con una passkey no se ve afectado. Quien comparta la dirección del dueño, como en una misma oficina, puede bloquearlo con cinco fallos. Con cuatro direcciones o más también puede agotar los correos de recuperación de esa hora.
 - Pedir otro enlace de recuperación anula el anterior, también si lo pide un tercero. Siempre sirve el último que llegó.
+- Entrar con passkey no pide además el código TOTP: ya combina el dispositivo con la huella, el rostro o el PIN.
+- Cambiar la contraseña no elimina las passkeys. Si sospechas de una, hay que quitarla de la lista.
+- Las passkeys quedan atadas al dominio de `APP_ORIGIN`: si cambia, hay que registrarlas de nuevo.
 - Cambiar `ENCRYPTION_KEY` deja ilegibles los secretos ya guardados: no hay recifrado automático.
 
 ## Operación

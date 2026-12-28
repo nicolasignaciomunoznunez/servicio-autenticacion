@@ -7,13 +7,15 @@ import { pinoHttp } from 'pino-http';
 import { createAccessTokens } from './lib/access-tokens.js';
 import { createCredentials } from './lib/credentials.js';
 import { createKeys } from './lib/keys.js';
+import { createPasskeys } from './lib/passkeys.js';
 import { createSessionCookie } from './lib/session-cookie.js';
-import { requireAuth } from './middleware/auth.js';
+import { createReauthenticate, requireAuth } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
 import { cors, csrfGuard, limiter, pageHeaders, securityHeaders } from './middleware/security.js';
 import { accountRouter } from './modules/account.js';
 import { loginRouter } from './modules/login.js';
 import { meRouter } from './modules/me.js';
+import { passkeysRouter } from './modules/passkeys.js';
 
 const WEB_DIST = join(import.meta.dirname, '../../web/dist');
 
@@ -22,7 +24,14 @@ export function createApp({ db, vault, mail, checkBreached, config, logger }) {
   const accessTokens = createAccessTokens({ keys, issuer: config.issuer, audience: config.audience });
   const credentials = createCredentials({ db, vault, logger });
   const sessionCookie = createSessionCookie({ config, accessTokens });
-  const context = { db, vault, mail, checkBreached, config, accessTokens, credentials, sessionCookie };
+  const context = {
+    db, vault, mail, checkBreached, config, accessTokens, credentials, sessionCookie,
+    passkeys: createPasskeys({ db, config, logger }),
+    reauthenticate: createReauthenticate({ db, credentials }),
+    throttleReauth: limiter({
+      db, name: 'reauth', limit: config.loginRateLimit, minutes: 15, key: (req) => req.auth.user.id,
+    }),
+  };
 
   const app = express();
   app.disable('x-powered-by');
@@ -61,10 +70,11 @@ export function createApp({ db, vault, mail, checkBreached, config, logger }) {
   v1.use(limiter({ limit: config.apiRateLimit, minutes: 1 }));
   v1.use(csrfGuard(config.appOrigin));
   v1.use(cookieParser());
-  v1.use(express.json({ limit: '10kb' }));
+  v1.use(express.json({ limit: '32kb' }));
   v1.use(loginRouter(context));
   v1.use(accountRouter(context));
   v1.use('/me', requireAuth(context), meRouter(context));
+  v1.use('/me/passkeys', requireAuth(context), passkeysRouter(context));
   v1.use(notFoundHandler);
   app.use('/v1', v1);
 

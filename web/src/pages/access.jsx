@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { Gate } from '../components/Gate.jsx';
 import { CodeField, Field, Form, NewPassword, Notice } from '../components/ui.jsx';
 import { publicApi } from '../lib/api.js';
+import { passkeysSupported, signInWithPasskey } from '../lib/passkeys.js';
 import { useSession } from '../lib/session.jsx';
 
 const Email = () => <Field label="Correo" name="email" type="email" autoComplete="username" maxLength={254} required />;
@@ -42,8 +43,19 @@ export function LoginPage() {
         <Email />
         <Field label="Contraseña" name="password" type="password" autoComplete="current-password" maxLength={128} required />
       </Form>
+      {passkeysSupported && <PasskeyButton />}
       <p>¿No tienes cuenta? <Link to="/registro">Crea una</Link></p>
     </Gate>
+  );
+}
+
+function PasskeyButton() {
+  const { signIn } = useSession();
+  return (
+    <div className="alternative">
+      <p>Si ya agregaste una passkey, entra con tu huella, tu rostro o el PIN del dispositivo.</p>
+      <Form submit="Entrar con passkey" tone="plain" onSubmit={async () => signIn(await signInWithPasskey())} />
+    </div>
   );
 }
 
