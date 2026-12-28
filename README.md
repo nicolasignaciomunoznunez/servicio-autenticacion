@@ -116,7 +116,7 @@ export async function requireUser(req, res, next) {
 | Riesgo | Qué se hace | Dónde |
 | --- | --- | --- |
 | Robo del token de refresco | Rotación con detección de reutilización. Un índice único impide que una sesión tenga dos tokens vigentes. | [`sessions.js`](api/src/lib/sessions.js) |
-| XSS que busca tokens | El de refresco va solo en una cookie `HttpOnly`, `Secure` y `SameSite=Strict`. | [`login.js`](api/src/modules/login.js) |
+| XSS que busca tokens | El de refresco va solo en una cookie `HttpOnly`, `Secure` y `SameSite=Strict`. | [`session-cookie.js`](api/src/lib/session-cookie.js) |
 | Fuerza bruta del segundo factor | Cinco intentos por desafío, contados antes de comprobar. Además, cada intento suma en la cuenta antes de comprobarse: ni pedir desafíos nuevos ni enviarlos a la vez da más intentos. | [`credentials.js`](api/src/lib/credentials.js) |
 | Adivinar contraseñas | Cinco fallos bloquean a la dirección que falla, no al dueño. Quien reparte los intentos entre varias direcciones se detiene a los veinte. Las esperas se duplican. | [`attempts.js`](api/src/lib/attempts.js) |
 | Ingreso en curso durante un cambio de contraseña | Al abrir la sesión se bloquea la cuenta y se confirma que la contraseña comprobada sigue vigente. | [`credentials.js`](api/src/lib/credentials.js) |
