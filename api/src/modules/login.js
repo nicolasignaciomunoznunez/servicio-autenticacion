@@ -9,6 +9,9 @@ import { createSession, revokeByRefreshToken, rotateRefreshToken, SESSION_DAYS }
 import { limiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 
+/** Métodos con que se autenticó la persona (RFC 8176). */
+export const MFA_METHODS = ['pwd', 'otp', 'mfa'];
+
 export const secondFactorSchema = z
   .string()
   .regex(/^(\d{6}|[A-Za-z2-7]{5}-?[A-Za-z2-7]{5})$/, 'Escribe los 6 dígitos o un código de recuperación');
@@ -81,7 +84,7 @@ export function loginRouter({ db, config, credentials, accessTokens, mail }) {
     const session = await db.transaction(async (tx) => {
       if (!(await consumeOneTimeToken(tx, 'mfa', challenge))) throw unauthorized('Vuelve a iniciar sesión');
       if (method === 'recovery_code') await recordEvent(tx, user.id, 'mfa.recovery_code_used', client);
-      return openSession(tx, user, ['pwd', 'otp', 'mfa'], client);
+      return openSession(tx, user, MFA_METHODS, client);
     });
     await respond(res, session);
   });

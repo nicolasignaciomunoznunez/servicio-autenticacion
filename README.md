@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/nicolasignaciomunoznunez/servicio-autenticacion/actions/workflows/ci.yml/badge.svg)](https://github.com/nicolasignaciomunoznunez/servicio-autenticacion/actions/workflows/ci.yml)
 
-Servicio que se encarga del registro, el inicio de sesión y las sesiones para que otras aplicaciones no tengan que hacerlo. Verificación en dos pasos, rotación de tokens y detección de sesiones robadas. Node.js con Express y PostgreSQL.
+Servicio que se encarga del registro, el inicio de sesión y las sesiones para que otras aplicaciones no tengan que hacerlo. Verificación en dos pasos, rotación de tokens y detección de sesiones robadas. Node.js con Express y PostgreSQL, y una interfaz de cuenta en React.
+
+![Cuenta protegida con dos pasos y sesiones abiertas](docs/cuenta.png)
 
 ## Qué hace
 
@@ -32,6 +34,10 @@ sequenceDiagram
 
 Da igual quién renueve primero: en cuanto la otra parte usa su copia, la sesión se cierra para ambas. Dos pestañas que renuevan a la vez no son un robo, así que durante 10 segundos el token repetido recibe un `409` sin ningún token nuevo, y el cliente reintenta con la cookie ya actualizada.
 
+| Inicio de sesión | Activación con código QR |
+| --- | --- |
+| ![Inicio de sesión](docs/entrar.png) | ![Código QR](docs/activar.png) |
+
 ## Probarlo
 
 Con Docker:
@@ -42,17 +48,20 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-El servicio queda en <http://localhost:4000> y los correos que envía se leen en <http://localhost:8025>.
+La aplicación queda en <http://localhost:4000>. Crea una cuenta con cualquier correo: los mensajes no salen de tu equipo y se leen en <http://localhost:8025>.
 
 Para desarrollar, con Node.js 22 y PostgreSQL 16 o posterior en tu equipo:
 
 ```bash
 npm ci
 npm run db:migrate   # crea la base, las tablas, la cuenta del servicio y la primera clave de firma
-npm run dev          # http://localhost:4000, con los correos en la consola
+npm run dev          # el servicio, con los correos en la consola
+npm run dev:web      # en otra terminal: http://localhost:5173
 ```
 
 ## Usarlo desde otro servicio
+
+La interfaz es opcional: sin compilar `web/`, queda solo la API.
 
 El otro servicio no necesita secretos ni acceso a la base, solo las claves públicas:
 
@@ -132,8 +141,17 @@ npm run keys:rotate -- --revocar   # si una clave se filtró: descarta las anter
 ## Pruebas
 
 ```bash
-npm test
+npm test                            # API
+npm run build && npm run test:e2e   # recorrido en Chrome, con el robo de una sesión incluido
 npm run lint
 ```
 
-Usan PostgreSQL real y la misma cuenta de permisos mínimos que el servicio. Cada archivo crea su propia base y la borra al terminar. La conexión administradora se indica con `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_ADMIN_USER` y `TEST_DB_ADMIN_PASSWORD`.
+Las de la API usan PostgreSQL real y la misma cuenta de permisos mínimos que el servicio. Cada archivo crea su propia base y la borra al terminar. La conexión administradora se indica con `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_ADMIN_USER` y `TEST_DB_ADMIN_PASSWORD`.
+
+## Estructura
+
+```
+api/   Servicio en Express: módulos, middleware, migraciones y pruebas
+web/   Interfaz de cuenta en React con Vite
+e2e/   Recorrido completo en el navegador
+```

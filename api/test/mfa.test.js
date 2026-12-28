@@ -40,6 +40,7 @@ describe('activación', () => {
     await other.get('/v1/me').expect(401);
     const { body } = await agent.get('/v1/me').expect(200);
     expect(body.user).toMatchObject({ mfaEnabled: true, recoveryCodesLeft: 10 });
+    expect(body.session.amr).toContain('mfa');
   });
 
   it('no permite reemplazar un segundo factor activo', async () => {

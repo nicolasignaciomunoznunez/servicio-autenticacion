@@ -3,7 +3,7 @@ import helmet from 'helmet';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { forbidden, HttpError } from '../lib/errors.js';
 
-/** Solo responde JSON, así que el navegador no necesita permiso para cargar nada. */
+/** Para la API: solo responde JSON, así que el navegador no necesita permiso para cargar nada. */
 export const securityHeaders = ({ cookieSecure }) =>
   helmet({
     contentSecurityPolicy: {
@@ -12,6 +12,22 @@ export const securityHeaders = ({ cookieSecure }) =>
     },
     strictTransportSecurity: cookieSecure,
   });
+
+/** Para la interfaz: solo archivos propios, sin scripts ni estilos en línea. */
+export const pageHeaders = helmet.contentSecurityPolicy({
+  useDefaults: false,
+  directives: {
+    defaultSrc: ["'none'"],
+    scriptSrc: ["'self'"],
+    styleSrc: ["'self'"],
+    imgSrc: ["'self'"],
+    fontSrc: ["'self'"],
+    connectSrc: ["'self'"],
+    formAction: ["'self'"],
+    frameAncestors: ["'none'"],
+    baseUri: ["'none'"],
+  },
+});
 
 /** Solo la aplicación configurada puede leer las respuestas desde un navegador. */
 export const cors = (allowedOrigin) => (req, res, next) => {

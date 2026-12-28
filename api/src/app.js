@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { pinoHttp } from 'pino-http';
@@ -7,10 +9,12 @@ import { createCredentials } from './lib/credentials.js';
 import { createKeys } from './lib/keys.js';
 import { requireAuth } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
-import { cors, csrfGuard, limiter, securityHeaders } from './middleware/security.js';
+import { cors, csrfGuard, limiter, pageHeaders, securityHeaders } from './middleware/security.js';
 import { accountRouter } from './modules/account.js';
 import { loginRouter } from './modules/login.js';
 import { meRouter } from './modules/me.js';
+
+const WEB_DIST = join(import.meta.dirname, '../../web/dist');
 
 export function createApp({ db, vault, mail, checkBreached, config, logger }) {
   const keys = createKeys({ db, vault });
@@ -59,7 +63,16 @@ export function createApp({ db, vault, mail, checkBreached, config, logger }) {
   v1.use(loginRouter(context));
   v1.use(accountRouter(context));
   v1.use('/me', requireAuth(context), meRouter(context));
+  v1.use(notFoundHandler);
   app.use('/v1', v1);
+
+  // La interfaz de cuenta es opcional: sin compilar, el servicio funciona igual como API.
+  if (existsSync(WEB_DIST)) {
+    app.use(pageHeaders);
+    app.use(express.static(WEB_DIST, { index: false }));
+    // Las rutas de la web las resuelve React.
+    app.get('/{*path}', (_req, res) => res.sendFile(join(WEB_DIST, 'index.html')));
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);

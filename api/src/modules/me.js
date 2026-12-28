@@ -11,7 +11,7 @@ import { base32, matchStep, otpauthUri } from '../lib/totp.js';
 import { limiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 import { changePassword } from './account.js';
-import { secondFactorSchema } from './login.js';
+import { MFA_METHODS, secondFactorSchema } from './login.js';
 
 const password = z.string().min(1).max(128);
 const code = secondFactorSchema.optional();
@@ -151,7 +151,9 @@ export function meRouter({ db, vault, config, credentials, mail, checkBreached }
       await tx.run('UPDATE totp_credentials SET confirmed_at = now(), last_used_step = $2 WHERE user_id = $1', [
         user.id, step,
       ]);
-      // Las demás sesiones se abrieron solo con contraseña: deben volver a entrar.
+      // Esta sesión acaba de demostrar ambos factores.
+      await tx.run('UPDATE sessions SET amr = $2 WHERE id = $1', [sessionId, MFA_METHODS]);
+      // Las demás se abrieron solo con contraseña: deben volver a entrar.
       await revokeSessions(tx, { userId: user.id, exceptId: sessionId, reason: 'mfa_enabled' });
       await recordEvent(tx, user.id, 'mfa.enabled', client);
       await mail.enqueue(tx, user.email, 'mfaEnabled');
